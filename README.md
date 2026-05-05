@@ -1,4 +1,4 @@
-# Catchment descriptors as predictors of the flow duration curve: a large sample evaluation of the log-normal assumption
+# The Cost of Parsimony: Predicting the Flow Duration Curve from Catchment Descriptors
 
 Estimate the flow duration curve (FDC) at ungauged catchments using catchment descriptors as predictors. This notebook implements a parametric log-normal model.  Reference distributions are computed by kernel density estimation(KDE) on a large sample of observed daily streamflow records. Performance is evaluated using multiple metrics chosen for connection to the literature and for variety of loss geometries.  Benchmarks include maximum likelihood estimation of the log-normal parameters, and by a naive mean distribution mixture.
 
