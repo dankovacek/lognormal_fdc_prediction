@@ -1,0 +1,27 @@
+# See docs at: https://mystmd.org/guide/frontmatter
+version: 1
+project:
+  id: e6e9ef95-2fcb-4b0c-88ce-049c349c73d2
+  title: "Catchment descriptors as predictors of the flow duration curve: a large sample evaluation of the log-normal assumption"
+  description: "Flow duration curves (FDCs) are widely used in hydrology to characterize the variability of streamflow. The log-normal distribution is often assumed to describe FDCs, but its suitability across diverse catchments remains uncertain. This study evaluates the performance of the log-normal assumption for FDCs across a large sample of catchments, using various catchment descriptors as predictors. We analyze the relationship between catchment characteristics and the parameters of the log-normal distribution, providing insights into the conditions under which this assumption holds true."
+  keywords: ['hydrology', 'flow duration curves', 'log-normal distribution', 'catchment descriptors', 'streamflow variability', 'xgboost', 'large sample hydrology']
+  authors: ['Dan Kovacek']
+  # github:
+  # To autogenerate a Table of Contents, run "jupyter book init --write-toc"
+site:
+  template: book-theme
+  options:
+    favicon: docs/images/favicon.ico
+    logo: docs/images/logo.png
+    style: docs/_static/tufte.css
+  nav:
+    - title: Theory
+      url: /notebooks/01_theory
+    - title: Parameter Prediction
+      url: /notebooks/02_predict_parameters
+    - title: Results Summary
+      url: /docs/results_summary
+  toc:
+    - file: notebooks/01_theory.ipynb
+    - file: notebooks/02_predict_parameters.ipynb
+    - file: docs/results_summary.md
