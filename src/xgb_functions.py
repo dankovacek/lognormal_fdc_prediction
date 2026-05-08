@@ -145,8 +145,7 @@ def run_xgb_CV_trials(
                 params.copy(), loss, num_boost_rounds,
             )
 
-            best_round = int(np.argmin(test_perf))
-            fold_perfs.append(float(test_perf[best_round]))
+            fold_perfs.append(float(test_perf[-1]))
 
             fold_dfs.append(pd.DataFrame({
                 'predicted': preds,
@@ -254,8 +253,7 @@ def run_xgb_holdout_trials(
             params.copy(), loss, num_boost_rounds,
         )
 
-        best_round = int(np.argmin(test_perf))
-        best_perf = float(test_perf[best_round])
+        best_perf = float(test_perf[-1])
 
         all_trial_results.append({
             'trial': trial,
@@ -353,8 +351,8 @@ def retrain_median_trial(
     error and taking the middle index, matching the diagnostic convention used
     throughout this project.
 
-    The number of boosting rounds is the round at which test loss was minimised,
-    averaged across folds for the selected trial.
+    The number of boosting rounds matches the full training length, so the
+    retrained model is identical in depth to the one that produced OOS predictions.
 
     Returns (booster, median_trial_index).
     """
@@ -367,14 +365,9 @@ def retrain_median_trial(
     sorted_trials = result_df.sort_values(ec)
     median_trial_idx = int(sorted_trials.iloc[len(sorted_trials) // 2]['trial'])
 
-    # Early-stop round: mean of per-fold argmin for the median trial
+    # Use the full training length: rounds are 0-indexed, so add 1
     trial_conv = conv_df[conv_df['trial'] == median_trial_idx]
-    best_round = int(
-        trial_conv.groupby('fold')['test']
-        .apply(lambda s: int(s.idxmin()) - s.index[0])
-        .mean()
-        .round()
-    ) + 1  # xgb num_boost_round is exclusive upper bound
+    best_round = int(trial_conv['round'].max()) + 1
 
     # Reconstruct hyperparameters from cached row
     row = result_df[result_df['trial'] == median_trial_idx].iloc[0]

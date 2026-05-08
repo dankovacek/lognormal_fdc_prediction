@@ -197,3 +197,265 @@ def find_spatial_knn(df: pd.DataFrame, k: int = 10) -> dict[str, list[str]]:
     _, idx = tree.query(xyz, k=k + 1)  # k+1 includes self at index 0
 
     return {ids[i]: [ids[j] for j in idx[i, 1:]] for i in range(len(ids))}
+
+
+# ---------------------------------------------------------------------------
+# LN PMF reconstruction (all methods)
+# ---------------------------------------------------------------------------
+
+def get_ln_pmf(
+    row: pd.Series,
+    method: str,
+    bin_centers: np.ndarray,
+    naive_map: dict[str, list[str]],
+    null_regional_params: dict[str, tuple[float, float]],
+    null_global_params: tuple[float, float],
+    common: pd.DataFrame,
+) -> np.ndarray | None:
+    """Build a log-normal PMF on the log-UAR bin grid for one station and method.
+
+    Returns None when required columns are absent or parameters are invalid.
+    """
+    da     = row['drainage_area_km2']
+    p_zero = row['zero_flow_frac']
+
+    if method == 'mle':
+        mu_mm, sigma = row['log_q_mean'], row['log_q_std']
+    elif method == 'direct':
+        if 'log_q_mean_pred' not in row.index:
+            return None
+        mu_mm, sigma = row['log_q_mean_pred'], row['log_q_std_pred']
+    elif method == 'mom':
+        if 'q_mean_pred' not in row.index:
+            return None
+        mu_mm, sigma = mom_params(row['q_mean_pred'], row['q_std_pred'])
+    elif method == 'naive':
+        stn_id     = row.name
+        neighbours = naive_map.get(stn_id, [])
+        if not neighbours:
+            return None
+        nn_rows = common.loc[[n for n in neighbours if n in common.index]]
+        if nn_rows.empty:
+            return None
+        mu_mm, sigma = mom_params(nn_rows['q_mean'].mean(), nn_rows['q_std'].mean())
+    elif method == 'null':
+        region = row['region']
+        if region not in null_regional_params:
+            return None
+        mu_mm, sigma = null_regional_params[region]
+    elif method == 'null_global':
+        mu_mm, sigma = null_global_params
+    else:
+        return None
+
+    if not (np.isfinite(mu_mm) and np.isfinite(sigma) and sigma > 0):
+        return None
+
+    mu_uar = mu_mm_to_uar(mu_mm, da)
+    return lognormal_pmf(mu_uar, sigma, p_zero, bin_centers)
+
+
+# ---------------------------------------------------------------------------
+# Headroom tables
+# ---------------------------------------------------------------------------
+
+def build_headroom_tables(
+    metrics_df: pd.DataFrame,
+    metrics: list[str],
+    baselines: list[tuple[str, str]],
+) -> dict[str, pd.DataFrame]:
+    """Build per-baseline headroom tables from a long-format metrics DataFrame.
+
+    For each baseline, computes log2(baseline / MLE) and raw ratio per station.
+
+    Returns dict mapping baseline key to DataFrame with columns:
+      region, {m}_log2ratio, {m}_ratio, {m}_mle  for each metric m.
+    """
+    mle_scores = (
+        metrics_df[metrics_df['method'] == 'mle']
+        .set_index('gauge_id')[metrics + ['region']]
+    )
+    tables: dict[str, pd.DataFrame] = {}
+    for bkey, _blabel in baselines:
+        base = (
+            metrics_df[metrics_df['method'] == bkey]
+            .set_index('gauge_id')[metrics]
+        )
+        jn = mle_scores.join(base, rsuffix='_base').dropna()
+        d: dict = {'region': jn['region']}
+        for m in metrics:
+            ratio        = jn[f'{m}_base'] / jn[m]
+            d[f'{m}_log2ratio'] = np.log2(ratio.clip(lower=1e-9))
+            d[f'{m}_ratio']     = ratio
+            d[f'{m}_mle']       = jn[m]
+        tables[bkey] = pd.DataFrame(d)
+    return tables
+
+
+# ---------------------------------------------------------------------------
+# Performance metric computation
+# ---------------------------------------------------------------------------
+
+def compute_performance_metrics(
+    kde_pmf: dict[str, pd.DataFrame],
+    common: pd.DataFrame,
+    get_ln_pmf_fn,
+    bin_centers: np.ndarray,
+    methods: list[str],
+    mixture_delta: float,
+) -> pd.DataFrame:
+    """Compute W1, KLD, NAE, RMSE, NSE for every station, region, and method.
+
+    Parameters
+    ----------
+    kde_pmf       : region -> DataFrame of reference KDE PMFs (bins x stations)
+    common        : station-indexed DataFrame with model features and predictions
+    get_ln_pmf_fn : callable(row, method) -> ndarray | None
+    bin_centers   : 1-D log-UAR bin centres
+    methods       : list of method keys to evaluate
+    mixture_delta : KL budget passed to adjust_pmf_mixture
+
+    Returns
+    -------
+    DataFrame with columns: gauge_id, region, method, w1, kld, nae, rmse, nse
+    """
+    from src.utils import adjust_pmf_mixture
+
+    records: list[dict] = []
+    n_matched = 0
+    n_dropped = 0
+
+    for region, kde_df in kde_pmf.items():
+        region_stations = common[common['region'] == region]
+        matched = region_stations.index.intersection(kde_df.columns.astype(str))
+        dropped = len(region_stations) - len(matched)
+        n_matched += len(matched)
+        n_dropped += dropped
+        if dropped:
+            print(f'[{region}] {dropped} stations not in KDE PMF (dropped)')
+        print(f'    [{region}] {len(matched)} stations matched')
+
+        for gauge_id in matched:
+            ref_pmf = kde_df[gauge_id].values.astype(float)
+            row = region_stations.loc[gauge_id]
+
+            for method in methods:
+                ln_pmf = get_ln_pmf_fn(row, method)
+                if ln_pmf is not None:
+                    ln_pmf = adjust_pmf_mixture(ln_pmf, delta=mixture_delta)
+                if ln_pmf is None:
+                    continue
+                records.append({
+                    'gauge_id': gauge_id,
+                    'region':   region,
+                    'method':   method,
+                    'w1':       compute_w1(ln_pmf, ref_pmf, bin_centers),
+                    'kld':      compute_kld(ref_pmf, ln_pmf),
+                    'nae':      compute_nae(ln_pmf, ref_pmf, bin_centers),
+                    'rmse':     compute_rmse(ln_pmf, ref_pmf, bin_centers),
+                    'nse':      compute_nse(ln_pmf, ref_pmf, bin_centers),
+                })
+
+    print(f'\nMatched: {n_matched}, dropped: {n_dropped}, metric rows: {len(records)}')
+    return pd.DataFrame(records)
+
+
+# ---------------------------------------------------------------------------
+# Headroom scatter-plot bounds
+# ---------------------------------------------------------------------------
+
+def prepare_headroom_scatter_bounds(
+    gap_tables: dict[str, pd.DataFrame],
+    metrics: list[str],
+    percentile_lo: float = 0.01,
+    percentile_hi: float = 0.99,
+    log_padding: float = 0.07,
+) -> tuple[dict, dict, tuple]:
+    """Compute axis bounds for headroom scatter panels from pre-built gap tables.
+
+    Parameters
+    ----------
+    gap_tables    : output of build_headroom_tables
+    metrics       : list of metric keys (e.g. ['w1', 'kld', 'rmse'])
+    percentile_lo : lower clip percentile for axis bound
+    percentile_hi : upper clip percentile for axis bound
+    log_padding   : fractional log10 padding added to each side
+
+    Returns
+    -------
+    mle_scatter_bounds   : dict metric -> (lo, hi) for the MLE score axis
+    ratio_scatter_bounds : dict metric -> (lo, hi) for the ratio axis
+    gap_cdf_xrange       : (lo, hi) for the CDF x-axis (2nd-98th pct of log2 ratios)
+    """
+    all_log2_ratios = np.concatenate([
+        gap_tables[k][[f'{m}_log2ratio' for m in metrics]].values.ravel()
+        for k in gap_tables
+    ])
+    all_log2_ratios = all_log2_ratios[np.isfinite(all_log2_ratios)]
+    gap_cdf_xrange = (float(np.percentile(all_log2_ratios, 2)),
+                      float(np.percentile(all_log2_ratios, 98)))
+
+    mle_scatter_bounds:   dict[str, tuple] = {}
+    ratio_scatter_bounds: dict[str, tuple] = {}
+
+    for m in metrics:
+        mv = pd.concat([gap_tables[k][f'{m}_mle']   for k in gap_tables]).dropna()
+        rv = pd.concat([gap_tables[k][f'{m}_ratio'] for k in gap_tables]).dropna()
+        mv, rv = mv[mv > 0], rv[rv > 0]
+        mle_scatter_bounds[m] = (
+            10 ** (np.log10(float(mv.quantile(percentile_lo))) - log_padding),
+            10 ** (np.log10(float(mv.quantile(percentile_hi))) + log_padding),
+        )
+        ratio_scatter_bounds[m] = (
+            10 ** (np.log10(float(rv.quantile(percentile_lo))) - log_padding),
+            10 ** (np.log10(float(rv.quantile(percentile_hi))) + log_padding),
+        )
+
+    return mle_scatter_bounds, ratio_scatter_bounds, gap_cdf_xrange
+
+
+# ---------------------------------------------------------------------------
+# Win-rate / fail-rate table
+# ---------------------------------------------------------------------------
+
+def compute_win_rate_table(
+    scatter_dfs: dict[str, pd.DataFrame],
+    baseline_suffix: str,
+    methods: list[str],
+    metrics: list[str],
+    regions: list[str],
+    threshold: float = 0.01,
+) -> pd.DataFrame:
+    """Fraction of stations where method score exceeds baseline by > threshold.
+
+    Lower metric values are better, so a 'failure' means the method score is
+    more than (1 + threshold) times the baseline score.
+
+    Parameters
+    ----------
+    scatter_dfs      : dict method -> DataFrame with method cols and baseline cols
+    baseline_suffix  : column suffix for the baseline (e.g. '_naive' or '_null')
+    methods          : method keys to include as rows
+    metrics          : metric keys to evaluate
+    regions          : region list; 'total' row spans all regions
+    threshold        : fractional exceedance defining a failure
+
+    Returns
+    -------
+    DataFrame indexed by (region, method) with one column per metric.
+    """
+    records: list[dict] = []
+    for region in list(regions) + ['total']:
+        for method in methods:
+            df = scatter_dfs[method]
+            subset = df if region == 'total' else df[df['region'] == region]
+            if subset.empty:
+                continue
+            rec: dict = {'region': region, 'method': method}
+            for metric in metrics:
+                baseline_col = f'{metric}{baseline_suffix}'
+                rec[metric] = (
+                    subset[metric] > subset[baseline_col] * (1 + threshold)
+                ).sum() / len(subset)
+            records.append(rec)
+    return pd.DataFrame(records).set_index(['region', 'method']).round(2)

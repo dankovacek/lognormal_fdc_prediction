@@ -40,7 +40,7 @@ REGIONS: list[str] = [
 # ---------------------------------------------------------------------------
 
 # Minimum number of complete calendar years required to include a station
-MIN_COMPLETE_YEARS: int = 5
+MIN_COMPLETE_YEARS: int = 10
 
 # Minimum valid days per month to count a month as complete
 MIN_DAYS_PER_MONTH: int = 20
@@ -93,8 +93,8 @@ FEATURE_GROUPS: dict[str, list[str]] = {
         'low_prcp_dur',       # mean dry spell duration (days)
         'seasonality_ERA5_LAND',  # seasonality of precipitation
         'aet_mm_syr',         # annual AET (mm/yr) - HydroATLAS
+        'ari_ix_sav',         # annual aridity index - HydroATLAS (WorldClim/MODIS)
         'tmean',              # mean annual temperature (deg C) - HydroATLAS tmp_dc_syr / 10
-        'tmp_dc_smn',         # coldest month mean temperature - HydroATLAS
         'tmp_dc_smx',         # warmest month mean temperature - HydroATLAS
         'snw_pc_smx',         # max snow cover (%) - HydroATLAS
         'swc_pc_syr',         # mean annual soil water content (%) - HydroATLAS
@@ -114,11 +114,31 @@ FEATURE_GROUPS: dict[str, list[str]] = {
     ],
     'land_cover': [
         'land_use_forest_frac',  # forest cover fraction - HydroATLAS for_pc_sse
-        'glc_pc_s17',         # permanent snow/ice fraction (GLC class 17)
         'wet_pc_sg1',         # wetland fraction class 1 - HydroATLAS
         'urb_pc_sse',         # urban/built-up fraction - HydroATLAS
         'ire_pc_sse',         # irrigated area fraction - HydroATLAS
         'pac_pc_sse',         # protected area fraction - HydroATLAS
+        # GLC classes: threshold applied per region (mean>=5% or frac_nonzero>=10%
+        # in at least one region). None exceeds |r|=0.60 with land_use_forest_frac.
+        # Class descriptions follow GlobCover2009 sequential numbering (HydroATLAS).
+        'glc_pc_s01',         # GLC 1:  irrigated croplands
+        'glc_pc_s02',         # GLC 2:  rainfed croplands
+        'glc_pc_s03',         # GLC 3:  mosaic cropland / vegetation  (camelsaus, camelsbr, camelscl)
+        'glc_pc_s04',         # GLC 4:  mosaic vegetation / cropland
+        'glc_pc_s06',         # GLC 6:  closed broadleaved deciduous forest
+        'glc_pc_s09',         # GLC 9:  open needleleaved forest
+        'glc_pc_s11',         # GLC 11: mosaic forest or shrubland / grassland
+        'glc_pc_s12',         # GLC 12: mosaic grassland / forest or shrubland
+        'glc_pc_s13',         # GLC 13: shrubland
+        'glc_pc_s14',         # GLC 14: herbaceous vegetation / grassland / savanna
+        'glc_pc_s15',         # GLC 15: sparse vegetation
+        'glc_pc_s16',         # GLC 16: broadleaved forest, saline / brackish flooding
+        'glc_pc_s17',         # GLC 17: broadleaved forest, freshwater flooding  (camelsbr, camelscl)
+        'glc_pc_s18',         # GLC 18: artificial surfaces
+        'glc_pc_s19',         # GLC 19: bare areas  (camelscl)
+        'glc_pc_s20',         # GLC 20: water bodies
+        'glc_pc_s21',         # GLC 21: permanent snow and ice  (camelscl, lamah)
+        'glc_pc_s22',         # GLC 22: unclassified / no data
     ],
 }
 
@@ -130,6 +150,30 @@ GROUP_ORDERINGS: list[list[str]] = [
     ['soil', 'land_cover', 'terrain', 'climate'],   # reverse
     ['land_cover', 'terrain', 'soil', 'climate'],   # mixed
 ]
+
+# ---------------------------------------------------------------------------
+# Analysis constants
+# ---------------------------------------------------------------------------
+
+# Skill score S = (B - P) / (B - M): clip range and minimum headroom threshold
+SKILL_CLIP: tuple[float, float] = (-1.9, 2.2)
+SKILL_EPS: float = 0.05
+
+# Fraction by which a method must exceed the baseline to count as a failure
+WIN_THRESHOLD: float = 0.01
+
+# Maximum KL perturbation (bits) applied when mixing a PMF with uniform noise
+PMF_MIXTURE_DELTA: float = 1e-3
+
+# Log-space padding fraction for scatter-plot axis bounds
+LOG_PADDING: float = 0.07
+
+# Default CDF panel axis bounds per metric (log scale)
+METRIC_AXIS_BOUNDS: dict[str, tuple] = {
+    'w1':   (1e-3, 2e1),
+    'kld':  (5e-3, 5e1),
+    'rmse': (1e-2, 2e1),
+}
 
 # ---------------------------------------------------------------------------
 # Display labels

@@ -120,3 +120,62 @@ def load_all_regions(
         'Pooled %d stations across %d regions', len(pooled), len(regions)
     )
     return pooled
+
+
+# ---------------------------------------------------------------------------
+# OOS prediction loading
+# ---------------------------------------------------------------------------
+
+LOSS_TO_EVAL: dict[str, str] = {
+    'reg:absoluteerror': 'mae',
+    'reg:squarederror':  'rmse',
+}
+
+
+def load_oos_predictions(
+    processed_regions: list[str],
+    results_dir: Path,
+    target_cols: list[str],
+    loss_map: dict[str, str],
+    group_orderings: list[list[str]],
+) -> dict[str, pd.DataFrame]:
+    """Load out-of-sample XGBoost predictions for every group ordering.
+
+    For each ordering, reads per-region/target CSV files produced by notebook 02,
+    aggregates predictions by median across trials and folds per station, and
+    returns a dict mapping ordering key (e.g. 'climate+terrain+...') to a
+    DataFrame indexed by gauge_id with one column per target.
+    """
+    oos_by_ordering: dict[str, pd.DataFrame] = {}
+
+    for ordering in group_orderings:
+        set_key = '+'.join(ordering)
+        region_frames: list[pd.DataFrame] = []
+
+        for region in processed_regions:
+            res_dir = results_dir / region
+            target_series: dict[str, pd.Series] = {}
+
+            for target in target_cols:
+                eval_key = LOSS_TO_EVAL[loss_map[target]]
+                path = res_dir / f'{target}_{set_key}_{eval_key}_all_preds.csv'
+                if not path.exists():
+                    logger.warning('[%s/%s/%s] OOS file not found: %s', region, target, set_key, path.name)
+                    continue
+                tmp = pd.read_csv(path, index_col=0)
+                tmp.index.name = 'predicted'
+                target_series[target] = (
+                    tmp.reset_index()
+                    .groupby('gauge_id')['predicted']
+                    .median()
+                )
+
+            if target_series:
+                region_frames.append(pd.DataFrame(target_series))
+
+        if region_frames:
+            oos_by_ordering[set_key] = pd.concat(region_frames)
+            logger.info('[%s] %d stations × %d targets', set_key,
+                        len(oos_by_ordering[set_key]), len(oos_by_ordering[set_key].columns))
+
+    return oos_by_ordering
